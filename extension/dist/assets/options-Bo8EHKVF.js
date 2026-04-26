@@ -1,0 +1,1 @@
+import{c as t,j as e,R as r}from"./client-DYDkQYN6.js";const n=()=>e.jsxs("div",{style:{padding:"24px"},children:[e.jsx("h1",{children:"SmartTrust Settings"}),e.jsx("p",{children:"Configure your protection preferences here."})]});t.createRoot(document.getElementById("root")).render(e.jsx(r.StrictMode,{children:e.jsx(n,{})}));

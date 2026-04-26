@@ -1,0 +1,260 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /home/andrei/SmartTrust/backend
+configfile: pyproject.toml
+plugins: anyio-4.13.0, asyncio-1.3.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 2 items
+backend/tests/test_recheck_on_fail.py .F                                 [100%]
+=================================== FAILURES ===================================
+_____________________ test_recheck_score_zero_ai_analysis ______________________
+    @pytest.mark.asyncio
+    async def test_recheck_score_zero_ai_analysis():
+        # Setup mocks
+        db = AsyncMock()
+        cache = InMemoryLRUCache()
+        pipeline = ScanPipeline(cache, db)
+
+        url = "https://example-zero.com"
+
+        with patch("app.services.scan.pipeline.run_heuristics") as mock_h, \
+             patch("app.services.scan.pipeline.GoogleSafeBrowsingProvider") as mock_gsb, \
+             patch("app.services.scan.pipeline.VirusTotalProvider") as mock_vt, \
+             patch("app.services.scan.pipeline.OllamaProvider") as mock_ollama:
+
+            mock_h.return_value = MagicMock(verdict="SAFE", score=0, reasons=[], expanded_url=url)
+            mock_gsb.return_value.check_url = AsyncMock(return_value=None)
+            mock_vt.return_value.check_url = AsyncMock(return_value=None)
+
+            # Mock DB hit with score 0 AI record
+            mock_past_record = MagicMock(spec=ScanRecord)
+            mock_past_record.verdict = "SAFE"
+            mock_past_record.score = 0
+            mock_past_record.url = url
+            mock_past_record.url_hash = get_url_hash(url)
+            mock_past_record.backlink = None
+            mock_past_record.context_text = None
+            mock_past_record.reasons = []
+            mock_past_record.tier_used = "ai"
+            mock_past_record.created_at = MagicMock()
+
+            mock_ai_report = MagicMock(spec=AIReport)
+            mock_ai_report.report_text = "Seems safe."
+            mock_past_record.ai_reports = [mock_ai_report]
+
+            mock_result = MagicMock()
+            mock_result.scalar_one_or_none.return_value = mock_past_record
+            db.execute.return_value = mock_result
+
+            # Scan with wait_for_ai=True
+>           resp = await pipeline.scan_url(url, wait_for_ai=True)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+backend/tests/test_recheck_on_fail.py:126:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+self = <app.services.scan.pipeline.ScanPipeline object at 0x7ea39fad2300>
+url = 'https://example-zero.com', user_id = None, context_text = None
+backlink = None, mode_override = None, model_override = None, num_ctx = None
+wait_for_ai = True
+    async def scan_url(self, url: str, user_id: str | None = None, context_text: str | None = None, backlink: str | None = None, mode_override: str | None = None, model_override: str | None = None, num_ctx: int | None = None, wait_for_ai: bool = False) -> VerdictResponse:
+        self.logger.info(f"Scanning URL: {url} (user_id={user_id}, wait_for_ai={wait_for_ai}, backlink={backlink})")
+        url_hash = get_url_hash(url)
+        context_hash = get_url_hash((context_text or "") + (backlink or ""))
+        cache_key = f"verdict:{url_hash}:{context_hash}"
+
+        # 1. Check Cache
+        cached_data = await self.cache.get(cache_key)
+        if cached_data:
+            data = json.loads(cached_data)
+
+            # Recheck if it's a failed AI analysis and user requested it
+            is_failed_ai = False
+            if wait_for_ai:
+                ai_status = data.get("ai_status")
+                score = data.get("score", 0)
+                report_text = (data.get("ai_report") or {}).get("report_text", "").lower()
+
+                if ai_status == "failed" or (score == 0 and data.get("tier_used") == "ai") or "failed" in report_text:
+                    is_failed_ai = True
+                    self.logger.info(f"Cache hit for {url} but AI analysis failed/zeroed. Rechecking as requested.")
+
+            if not is_failed_ai:
+                data["cached"] = True
+                return VerdictResponse(**data)
+
+        # 1b. Cache Search (DB)
+        from sqlalchemy import select, and_
+        from sqlalchemy.orm import selectinload
+
+        db_stmt = select(ScanRecord).where(
+            and_(
+                ScanRecord.url_hash == url_hash,
+                ScanRecord.backlink == backlink,
+                ScanRecord.context_text == context_text
+            )
+        ).options(
+            selectinload(ScanRecord.reasons),
+            selectinload(ScanRecord.ai_reports)
+        ).order_by(ScanRecord.created_at.desc()).limit(1)
+
+        db_res = await self.db.execute(db_stmt)
+        past_record = db_res.scalar_one_or_none()
+
+        if past_record:
+            # Check if this record is "good enough" for our needs.
+            # If we are waiting for AI, we need a record that already has an AI report.
+            has_ai = len(past_record.ai_reports) > 0
+
+            # Decide if we can use this record
+            can_use = True
+            if wait_for_ai:
+                if not has_ai:
+                    can_use = False
+                else:
+                    # Check if it's a failed AI analysis (score 0 or "failed" in report)
+                    rep = past_record.ai_reports[0]
+                    report_text = rep.report_text.lower()
+                    if (past_record.score == 0 and past_record.tier_used == "ai") or "failed" in report_text:
+                        can_use = False
+                        self.logger.info(f"DB record found for {url} but AI analysis failed/zeroed. Rechecking.")
+
+            if can_use:
+                self.logger.info(f"Cache hit from DB for {url}")
+                risk_color, threat_level = VerdictResponse.get_risk_metadata(past_record.verdict, past_record.score)
+                ai_report_obj = None
+                if past_record.ai_reports:
+                    rep = past_record.ai_reports[0]
+                    ai_report_obj = AIReportDTO(
+                        report_text=rep.report_text,
+                        relevancy_score=rep.relevancy_score,
+                        validity_score=rep.validity_score,
+                        heuristics_score=rep.heuristics_score
+                    )
+
+                response = VerdictResponse(
+                    url=past_record.url,
+                    url_hash=past_record.url_hash,
+                    backlink=past_record.backlink,
+                    verdict=past_record.verdict,
+                    score=past_record.score,
+                    reasons=[
+                        ReasonDTO(
+                            source=r.source,
+                            code=r.code,
+                            message_i18n_key=r.message_i18n_key,
+                            severity=r.severity,
+                            detail=r.detail
+                        ) for r in past_record.reasons
+                    ],
+                    ai_available=(past_record.tier_used == "ai"),
+                    cached=True,
+                    tier_used=past_record.tier_used,
+                    resolved_url=past_record.url,
+                    timestamp=past_record.created_at,
+                    risk_color=risk_color,
+                    threat_level=threat_level,
+                    ai_status="completed",
+                    ai_report=ai_report_obj
+                )
+                await self.cache.set(cache_key, response.model_dump_json(), expire=86400)
+                return response
+            else:
+                self.logger.info(f"DB record found for {url} but missing AI report. Continuing scan.")
+
+        # 2. Get User Tier
+        tier = "free"
+        if user_id:
+            billing = MockBillingProvider(self.db)
+            tier = await billing.get_user_tier(user_id)
+
+        # 3. Run Tier 1: Heuristics (Always)
+        h_result = await run_heuristics(url)
+
+        verdict = h_result.verdict
+        score = h_result.score
+        reasons = [
+            ReasonDTO(
+                source="heuristics",
+                code=r.code,
+                message_i18n_key=r.message_i18n_key,
+                severity=r.severity
+            ) for r in h_result.reasons
+        ]
+        tier_used = "heuristics"
+        ai_report_obj = None
+        ai_status = "completed"
+
+        # 4. Run Tier 2 & 3 (Publicly available now)
+        if True: # tier in ["trial", "premium"] or True
+            # Tier 2: External Intel (Parallel)
+            gsb = GoogleSafeBrowsingProvider(self.settings.gsb_api_key)
+            vt = VirusTotalProvider(self.settings.virustotal_api_key)
+
+            intel_results = await asyncio.gather(
+                gsb.check_url(url),
+                vt.check_url(url)
+            )
+
+            for hit in intel_results:
+                if hit:
+                    reasons.append(ReasonDTO(
+                        source=hit.source,
+                        code=hit.code,
+                        message_i18n_key=hit.message_i18n_key,
+                        severity=hit.severity
+                    ))
+                    # Update verdict if more severe
+                    if hit.verdict == "DANGEROUS":
+                        verdict = "DANGEROUS"
+                        score = max(score, 90)
+                    elif hit.verdict == "SUSPICIOUS" and verdict != "DANGEROUS":
+                        verdict = "SUSPICIOUS"
+                        score = max(score, 50)
+                    tier_used = "intel"
+
+            # Tier 3: AI Verdict
+            # We run AI if the URL is not already DANGEROUS,
+            # OR if the user is premium (they expect an AI report regardless of the verdict).
+            if verdict != "DANGEROUS" or tier == "premium":
+                if wait_for_ai:
+                    # PII Stripping
+                    safe_context = strip_pii(context_text) if context_text else None
+
+                    # Choose AI Provider
+                    # mode_override can come from request or user setting
+                    ai_mode = mode_override or "local"
+                    ai_model = model_override or (self.settings.ollama_model if ai_mode == "local" else self.settings.openai_model)
+                    self.logger.info(f"Using AI Mode: {ai_mode}, Model: {ai_model}")
+
+                    if ai_mode == "local":
+                        ai_provider = OllamaProvider(self.settings.ollama_base_url, ai_model)
+                    else:
+                        ai_provider = OpenAICompatibleProvider(
+                            self.settings.openai_base_url,
+                            self.settings.openai_api_key or "",
+                            ai_model
+                        )
+
+>                   ai_verdict = await ai_provider.classify(url, context=safe_context, backlink=backlink, num_ctx=num_ctx or 4096)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                   TypeError: object MagicMock can't be used in 'await' expression
+app/services/scan/pipeline.py:208: TypeError
+=============================== warnings summary ===============================
+backend/tests/test_recheck_on_fail.py::test_recheck_failed_ai_analysis
+  /home/andrei/SmartTrust/backend/app/services/scan/pipeline.py:277: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    self.db.add(scan_record)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+backend/tests/test_recheck_on_fail.py::test_recheck_failed_ai_analysis
+  /home/andrei/SmartTrust/backend/app/services/scan/pipeline.py:288: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    self.db.add(reason)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+backend/tests/test_recheck_on_fail.py::test_recheck_failed_ai_analysis
+  /home/andrei/SmartTrust/backend/app/services/scan/pipeline.py:299: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    self.db.add(ai_report_record)
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED backend/tests/test_recheck_on_fail.py::test_recheck_score_zero_ai_analysis - TypeError: object MagicMock can't be used in 'await' expression
+=================== 1 failed, 1 passed, 3 warnings in 1.54s ====================

@@ -1,0 +1,32 @@
+{
+  "extensionName": {
+    "message": "SmartTrust (Safey)"
+  },
+  "extensionDescription": {
+    "message": "Protecție în timp real pentru siguranța link-urilor, bazată pe AI."
+  },
+  "verdictSafe": {
+    "message": "Sigur"
+  },
+  "verdictSuspicious": {
+    "message": "Suspect"
+  },
+  "verdictDangerous": {
+    "message": "Periculos"
+  },
+  "reasonTyposquatting": {
+    "message": "Acest domeniu seamănă cu un brand cunoscut."
+  },
+  "reasonHomoglyph": {
+    "message": "Acest link folosește caractere vizual înșelătoare."
+  },
+  "reasonSuspiciousTld": {
+    "message": "Acest domeniu folosește o extensie cu risc ridicat."
+  },
+  "reasonUrlShortener": {
+    "message": "Acesta este un link scurtat."
+  },
+  "reasonAiVerdict": {
+    "message": "AI a detectat o potențială intenție înșelătoare."
+  }
+}

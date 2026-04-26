@@ -1,0 +1,32 @@
+{
+  "extensionName": {
+    "message": "SmartTrust (Safey)"
+  },
+  "extensionDescription": {
+    "message": "Real-time AI-powered link safety protection."
+  },
+  "verdictSafe": {
+    "message": "Safe"
+  },
+  "verdictSuspicious": {
+    "message": "Suspicious"
+  },
+  "verdictDangerous": {
+    "message": "Dangerous"
+  },
+  "reasonTyposquatting": {
+    "message": "This domain looks like a known brand."
+  },
+  "reasonHomoglyph": {
+    "message": "This link uses visually deceptive characters."
+  },
+  "reasonSuspiciousTld": {
+    "message": "This domain uses a high-risk extension."
+  },
+  "reasonUrlShortener": {
+    "message": "This is a shortened link."
+  },
+  "reasonAiVerdict": {
+    "message": "AI detected potential deceptive intent."
+  }
+}

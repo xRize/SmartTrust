@@ -1,0 +1,37 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: smarttrust
+      POSTGRES_PASSWORD: smarttrust
+      POSTGRES_DB: smarttrust
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      ST_DATABASE_URL: postgresql+asyncpg://smarttrust:smarttrust@postgres:5432/smarttrust
+      ST_REDIS_URL: redis://redis:6379/0
+      ST_JWT_SECRET: change-me-in-prod-please-change-me-in-prod
+      ST_SEED_ADMIN: "true"
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata: {}
